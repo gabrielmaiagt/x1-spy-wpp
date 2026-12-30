@@ -48,15 +48,27 @@ def save_secrets(s):
     os.replace(tmp, SECRETS)
 
 def refresh_if_needed(s):
+    # reload from disk first (another sync may have refreshed)
+    try:
+        latest = load_secrets()
+        if latest.get('zapdata_auth', {}).get('expires_at', 0) > s.get('zapdata_auth', {}).get('expires_at', 0):
+            s.clear(); s.update(latest)
+    except Exception:
+        pass
     a = s['zapdata_auth']
     if time.time() >= float(a.get('expires_at', 0)) - 120:
-        body = json.dumps({'refresh_token': a['refresh_token']}).encode()
-        req = urllib.request.Request('https://hz-funcoes.zapdata.co/auth/v1/token?grant_type=refresh_token', data=body, headers={'apikey': ANON, 'Content-Type': 'application/json'})
-        n = json.loads(urllib.request.urlopen(req, timeout=20).read())
-        a.update(n)
-        s['zapdata_auth'] = a
-        save_secrets(s)
-        log('ZapData token renovado')
+        try:
+            body = json.dumps({'refresh_token': a['refresh_token']}).encode()
+            req = urllib.request.Request('https://hz-funcoes.zapdata.co/auth/v1/token?grant_type=refresh_token', data=body, headers={'apikey': ANON, 'Content-Type': 'application/json'})
+            n = json.loads(urllib.request.urlopen(req, timeout=20).read())
+            a.update(n); s['zapdata_auth'] = a; save_secrets(s); log('ZapData token renovado')
+        except urllib.error.HTTPError as e:
+            txt = e.read().decode('utf-8','ignore')
+            if 'already_used' in txt:
+                latest = load_secrets(); s.clear(); s.update(latest)
+                if time.time() < float(s['zapdata_auth'].get('expires_at', 0)) - 5:
+                    return s['zapdata_auth']['access_token']
+            raise
     return s['zapdata_auth']['access_token']
 
 def api(path, tok, method='GET', body=None):
@@ -106,21 +118,64 @@ def fetch_nalapay(s, today):
 def brt_today():
     return (datetime.now(timezone.utc) - timedelta(hours=3)).date()
 
+
+def apply_friendly_names(hist):
+    days = hist['days']; ads = hist['ads']; camps = hist['campaigns']
+    def group_key(aid):
+        a = ads.get(aid, {})
+        return a.get('post_url') or aid
+    agg = {}
+    for aid, a in ads.items(): agg.setdefault(group_key(aid), {'sales':0,'leads':0,'spend':0.0})
+    for day in days.values():
+        for aid, a in (day.get('ads') or {}).items():
+            if aid not in ads: continue
+            g = agg.setdefault(group_key(aid), {'sales':0,'leads':0,'spend':0.0})
+            g['sales'] += a.get('sales',0) or 0; g['leads'] += a.get('leads',0) or 0; g['spend'] += a.get('spend_usd',0) or 0
+    order = sorted(agg.items(), key=lambda kv: (-kv[1]['sales'], -kv[1]['leads'], -kv[1]['spend'], str(kv[0])))
+    labels = {}
+    for idx, (k, g) in enumerate(order, 1): labels[k] = f'Criativo {idx}'
+    for aid, a in ads.items():
+        if 'original_name' not in a: a['original_name'] = a.get('name') or aid
+        a['name'] = labels.get(group_key(aid), a.get('name') or aid)
+    # map old shortcodes to friendly labels for campaign display names
+    code_to_label = {}
+    for aid, a in ads.items():
+        k = group_key(aid); lab = labels.get(k)
+        if not lab: continue
+        pu = a.get('post_url') or ''
+        if pu:
+            code = pu.rstrip('/').split('/')[-1]
+            if code: code_to_label[code] = lab
+        on = a.get('original_name') or ''
+        if on and len(on) >= 8 and on not in ('1', '1 — Cópia', 'ad1','ad2','ad3','ad4','ad5','ad6','ad7','ad8','ad9','ad4 gastante'):
+            code_to_label[on] = lab
+    for cid, c in camps.items():
+        name = c.get('name') or ''
+        disp = name
+        for code, lab in sorted(code_to_label.items(), key=lambda kv: -len(kv[0])):
+            if code in disp: disp = disp.replace(code, lab)
+        c['display_name'] = disp
+
 def main():
     os.chdir(REPO)
     s = load_secrets()
-    tok = refresh_if_needed(s)
-    contacts = api(f'inbox_contacts?user_id=eq.{UID}&select=id,created_at,phone,name,ad_source_id,tags&order=created_at.desc&limit=1000', tok)
-    summary = api('rpc/dashboard_sales_summary', tok, 'POST', {
-        'p_user_id': UID,
-        'p_start': '2026-11-15T03:00:00.000Z',
-        'p_end': '2026-12-31T02:59:59.000-03:00',
-        'p_prev_start': '2026-11-01T03:00:00.000Z',
-        'p_instance_ids': None, 'p_product_ids': None,
-        'p_rates': {'BRL': 1, 'USD': RATE, 'MXN': MXNRATE},
-        'p_history_limit': 500, 'p_history_offset': 0,
-    })
-    camp_rows = api(f'ads_campaigns?user_id=eq.{UID}&select=campaign_id,name,status,objective,daily_budget,last_synced_at&limit=200', tok)
+    zap_ok = True
+    try:
+        tok = refresh_if_needed(s)
+        contacts = api(f'inbox_contacts?user_id=eq.{UID}&select=id,created_at,phone,name,ad_source_id,tags&order=created_at.desc&limit=1000', tok)
+        summary = api('rpc/dashboard_sales_summary', tok, 'POST', {
+            'p_user_id': UID,
+            'p_start': '2026-11-15T03:00:00.000Z',
+            'p_end': '2026-12-31T02:59:59.000-03:00',
+            'p_prev_start': '2026-11-01T03:00:00.000Z',
+            'p_instance_ids': None, 'p_product_ids': None,
+            'p_rates': {'BRL': 1, 'USD': RATE, 'MXN': MXNRATE},
+            'p_history_limit': 500, 'p_history_offset': 0,
+        })
+        camp_rows = api(f'ads_campaigns?user_id=eq.{UID}&select=campaign_id,name,status,objective,daily_budget,last_synced_at&limit=200', tok)
+    except Exception as e:
+        log('ZapData indisponível (seguindo só com NalaPay): ' + repr(e))
+        zap_ok = False; contacts = []; summary = {'history': []}; camp_rows = []
     # full campaign rows for new campaigns may be paginated? limit 200 covers 102
     hist = json.load(open(HIST))
     offer = hist['offer']
@@ -149,7 +204,7 @@ def main():
         days.setdefault(d.isoformat(), {'date': d.isoformat(), 'campaigns': {}, 'ads': {}, 'sales': []})
         d += timedelta(days=1)
     # Update Meta daily metrics for yesterday and today from ZapData RPC
-    for dd in [today - timedelta(days=1), today]:
+    for dd in ([today - timedelta(days=1), today] if zap_ok else []):
         ds = dd.isoformat()
         if ds not in days: continue
         try:
@@ -170,19 +225,23 @@ def main():
             c['impressions'] = int(r.get('impressions') or 0)
             c['link_clicks'] = int(r.get('clicks') or 0)
             c['conversations'] = int(r.get('messaging_conversations_started') or 0)
+    old_sales_flat = [ev for day in days.values() for ev in day.get('sales', [])] if not zap_ok else []
     # rebuild summaries and leads & sales on all days
     for day in days.values():
         sm = day.setdefault('summary', {})
-        sm.update({'leads_total':0,'sales_total':0,'sales_upsell_total':0,'revenue_brl':0.0,'upsell_revenue_brl':0.0,
+        sm.update({'sales_total':0,'sales_upsell_total':0,'revenue_brl':0.0,'upsell_revenue_brl':0.0,
                    'spend_usd':round(sum((c.get('spend_usd') or 0) for c in day['campaigns'].values()),4),
                    'spend_brl':round(sum((c.get('spend_brl') or 0) for c in day['campaigns'].values()),4),
                    'impressions':sum(int(c.get('impressions') or 0) for c in day['campaigns'].values()),
                    'link_clicks':sum(int(c.get('link_clicks') or 0) for c in day['campaigns'].values()),
                    'conversations':sum(int(c.get('conversations') or 0) for c in day['campaigns'].values())})
+        if zap_ok: sm['leads_total'] = 0
         for c in day['campaigns'].values():
-            c['leads']=0; c['sales']=0; c['revenue_brl']=0; c['sales_upsell']=0; c['upsell_revenue_brl']=0
+            if zap_ok: c['leads']=0
+            c['sales']=0; c['revenue_brl']=0; c['sales_upsell']=0; c['upsell_revenue_brl']=0
         for a in day['ads'].values():
-            a['leads']=0; a['sales']=0; a['revenue_brl']=0; a['sales_upsell']=0
+            if zap_ok: a['leads']=0
+            a['sales']=0; a['revenue_brl']=0; a['sales_upsell']=0
         day['sales'] = []
     cby = {c['id']: c for c in contacts}
     def is_spy(c):
@@ -208,10 +267,14 @@ def main():
                 cc['leads'] += 1
     # ZapData sales (spy only) for matching contacts/attribution
     zap_sales = []
-    for zs in summary.get('history', []):
-        c = cby.get(zs['contact_id'])
-        if not c or not is_spy(c): continue
-        zap_sales.append({'s': zs, 'c': c, 'ts': datetime.fromisoformat(zs['at'])})
+    if zap_ok:
+        for zs in summary.get('history', []):
+            c = cby.get(zs['contact_id'])
+            if not c or not is_spy(c): continue
+            zap_sales.append({'s': zs, 'c': c, 'ts': datetime.fromisoformat(zs['at'])})
+    else:
+        for ev in old_sales_flat:
+            zap_sales.append({'s': {'at': ev['at'], 'amount': ev.get('amount_mxn',0)}, 'c': {'name': ev.get('name'), 'phone': ev.get('phone'), 'ad_source_id': ev.get('ad_id'), 'tags': ev.get('tags',[])}, 'ts': datetime.fromisoformat(ev['at'])})
     nala = []
     try:
         nala = fetch_nalapay(s, today)
@@ -237,6 +300,9 @@ def main():
                 used.add(best); z = zap_sales[best]; c = z['c']; source = 'nalapay+zapdata'
                 aid = c.get('ad_source_id'); a = ads.get(aid) if aid else None
                 cid = a.get('campaign_id') if a and a.get('campaign_id') in SPY else None
+                if not zap_ok:
+                    ev_old = old_sales_flat[best] if best < len(old_sales_flat) else {}
+                    cid = ev_old.get('campaign_id') or cid; aid = ev_old.get('ad_id') if ev_old else aid
             val = amt * MXNRATE; base = min(amt, BASE_MXN) * MXNRATE; up = max(amt - BASE_MXN, 0) * MXNRATE
             final_sales.append({'at': t_utc.isoformat(), 'time': (t_utc - timedelta(hours=3)).strftime('%H:%M'), 'name': (c.get('name') if c else '') or 'Cliente NalaPay', 'phone': str((c.get('phone') if c else '') or ''), 'campaign_id': cid, 'ad_id': aid if cid else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': (c.get('tags') if c else ['NalaPay SPEI']), 'source': source})
         # any ZapData sale not present in NalaPay (fallback)
@@ -281,6 +347,7 @@ def main():
         sm = day['summary']; sm['base_revenue_brl'] = round(sm.get('revenue_brl',0) - sm.get('upsell_revenue_brl',0),4)
         sm['revenue_brl'] = round(sm.get('revenue_brl',0),4); sm['upsell_revenue_brl'] = round(sm.get('upsell_revenue_brl',0),4)
     hist = {'updated_at': datetime.now(timezone.utc).isoformat().replace('+00:00','Z'), 'offer': offer, 'campaigns': campaigns, 'ads': ads, 'days': days}
+    apply_friendly_names(hist)
     old = open(HIST).read() if os.path.exists(HIST) else ''
     new = json.dumps(hist, ensure_ascii=False, separators=(',',':'))
     # avoid updated_at-only diff? still update every run maybe useful heartbeat; but avoid git commit if only updated_at changed and no data diff? keep updated_at commit every run okay; maybe throttles. We'll check diffs by comparing data excluding updated_at? simpler commit if changed.
