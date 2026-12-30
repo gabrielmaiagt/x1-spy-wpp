@@ -61,7 +61,10 @@ function aggregate(dates) {
       m.upsell_rev = (m.upsell_rev || 0) + (c.upsell_revenue_brl || 0) + ((c.revenue_brl || 0) * 0);
     }
     for (const [aid, a] of Object.entries(d.ads || {})) {
-      const m = ads[aid] ||= {id:aid, meta: DATA.ads[aid] || {id:aid,name:aid,campaign_id:''}, spend_usd:0,spend_brl:0,impressions:0,link_clicks:0,conversations:0,leads:0,sales:0,sales_upsell:0,rev:0};
+      const meta = DATA.ads[aid] || {id:aid,name:aid,campaign_id:''};
+      const key = meta.name || aid;
+      const m = ads[key] ||= {id:key, meta:{id:key,name:key,post_url:meta.post_url||'',campaign_id:''}, campaign_ids:[], spend_usd:0,spend_brl:0,impressions:0,link_clicks:0,conversations:0,leads:0,sales:0,sales_upsell:0,rev:0};
+      if (meta.campaign_id && !m.campaign_ids.includes(meta.campaign_id)) m.campaign_ids.push(meta.campaign_id);
       m.spend_usd += a.spend_usd || 0; m.spend_brl += a.spend_brl || 0; m.impressions += a.impressions || 0;
       m.link_clicks += a.link_clicks || 0; m.conversations += a.conversations || 0; m.leads += a.leads || 0;
       m.sales += a.sales || 0; m.sales_upsell += a.sales_upsell || 0; m.rev += a.revenue_brl || 0;
@@ -154,7 +157,7 @@ function render() {
     ];
     return `<div class="camp-card ${live ? 'active' : ''}">
       <div class="camp-top">
-        <div class="camp-name">${esc(meta.name)}</div>
+        <div class="camp-name">${esc(meta.display_name || meta.name)}</div>
         <span class="badge ${live ? 'live' : 'paused'}">${live ? 'Ativa' : 'Pausada'}</span>
         <span class="badge ${optClass(goal)}">Otimização: ${optLabel(goal)}</span>
         <span class="badge budget">${meta.daily_budget_usd ? `US$ ${meta.daily_budget_usd}/dia` : 'orçamento —'}</span>
@@ -187,8 +190,8 @@ function render() {
   creatives.sort((a,b) => (b.sales - a.sales) || (b.rev - a.rev) || (b.leads - a.leads));
   if (!creatives.length) $('#creativesTable').innerHTML = '';
   else $('#creativesTable').innerHTML = `<thead><tr><th>Criativo</th><th>Leads</th><th>Vendas</th><th>Faturamento</th><th>Conv.</th><th>Gasto</th><th>ROAS</th></tr></thead><tbody>${creatives.slice(0,25).map(a => {
-    const meta = DATA.ads[a.id] || a.meta || {name:a.id,campaign_id:''};
-    const camp = DATA.campaigns[meta.campaign_id]?.name || '';
+    const meta = a.meta || {name:a.id,campaign_id:''};
+    const camp = (a.campaign_ids || []).map(cid => DATA.campaigns[cid]?.display_name || DATA.campaigns[cid]?.name || '').filter(Boolean).join(' · ');
     const rev = state.withUpsell ? a.rev : Math.max(0, a.rev - (a.rev - 0)); // ad upsell not stored separately; fallback full
     const roas = a.spend_brl ? a.rev / a.spend_brl : null;
     return `<tr><td><strong>${esc(meta.name || a.id)}</strong>${meta.post_url ? ` <a href="${esc(meta.post_url)}" target="_blank" rel="noopener" style="color:#60a5fa;text-decoration:none">↗</a>` : ''}<div class="muted" style="font-size:10.5px">${esc(camp)}</div></td><td>${num(a.leads)}</td><td class="${a.sales?'good':''}">${num(a.sales)}</td><td>${brl(a.rev)}</td><td>${a.leads ? pct(100*a.sales/a.leads) : '—'}</td><td>${a.spend_brl ? brl(a.spend_brl) : '—'}</td><td class="${roas>=1?'good':''}">${xx(roas)}</td></tr>`;
@@ -202,7 +205,7 @@ function render() {
   if (!sales.length) $('#salesList').innerHTML = '<div class="empty">Nenhuma venda no período.</div>';
   else $('#salesList').innerHTML = sales.slice(0,80).map(s => {
     const meta = DATA.ads[s.ad_id] || {};
-    const camp = DATA.campaigns[s.campaign_id]?.name || '';
+    const camp = DATA.campaigns[s.campaign_id]?.display_name || DATA.campaigns[s.campaign_id]?.name || '';
     const who = (s.name || 'Sem nome') + (s.phone ? ` · ••••${String(s.phone).slice(-4)}` : '');
     return `<div class="sale"><div class="time">${s.time}</div><div><div class="who">${esc(who)} ${s.has_upsell ? '<span class="badge-up">upsell</span>' : ''}</div><div class="meta">${dateBR(s.ds)} · ${esc(meta.name || s.ad_id || 'sem atribuição')}${camp ? ' · ' + esc(camp.replace(/^1-1-.*?CBO\s*-\s*/,'')) : ''}</div></div><div class="amount">${brl(s.value_brl)}<small>MX$ ${num(s.amount_mxn)}</small></div></div>`;
   }).join('');
