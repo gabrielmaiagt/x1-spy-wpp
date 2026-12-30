@@ -125,7 +125,7 @@ function render() {
     ['', num(T.impressions), 'Impressões', 'topo do anúncio'],
     ['blue', num(T.link_clicks), 'Cliques no link', `CTR ${pct(ctr,2)}`],
     ['blue', num(T.conversations), 'Conversas Meta', `custo ${brl(T.cpconv)}`],
-    ['amber', num(T.leads), 'Leads ZapData', `${pct(convRate)} das conversas`],
+    ['amber', num(T.leads), 'Leads ZapData', `Meta: ${num(T.conversations)} conversas`],
     ['green', num(T.sales), 'Vendas', `${pct(saleRate)} dos leads · ${brl(T.rev)}`],
   ].map(f => `<div class="fstep ${f[0]}"><div class="n">${f[1]}</div><div class="t">${f[2]}</div><div class="r">${f[3]}</div></div>`).join('');
 

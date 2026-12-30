@@ -96,7 +96,7 @@ def main():
         meta = campaigns.get(cid, {'id': cid})
         meta.update({'id': cid, 'name': c.get('name') or meta.get('name') or cid, 'status': c.get('status') or meta.get('status'), 'objective': c.get('objective') or 'OUTCOME_SALES'})
         if c.get('daily_budget') is not None:
-            meta['daily_budget_usd'] = round(float(c['daily_budget'])/100.0, 2)
+            meta['daily_budget_usd'] = round(float(c['daily_budget']), 2)
         meta['optimization_goal'] = OPT.get(cid, meta.get('optimization_goal') or ('CONVERSATIONS' if 'CONVERSAS' in (meta.get('name') or '').upper() else 'OFFSITE_CONVERSIONS'))
         campaigns[cid] = meta
     # ensure ads metadata for new ads
