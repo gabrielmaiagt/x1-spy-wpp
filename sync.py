@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Sync diário do dashboard X1 Spy WPP MX (ZapData -> GitHub Pages)."""
+import json, os, sys, time, subprocess, urllib.request, urllib.error
+from datetime import datetime, timedelta, timezone, date
+
+REPO = os.path.dirname(os.path.abspath(__file__))
+SECRETS = os.path.expanduser('~/Library/Application Support/x1-spy-dash/secrets.json')
+HIST = os.path.join(REPO, 'data', 'history.json')
+ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpldmJ6eHhnd3NiYnh6d3dzemFnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM2OTYwMzQsImV4cCI6MjA5OTI3MjAzNH0.hOFQSgGE04I7fhEbiIIF4E2AtOOciicNOL37bCfBJtc'
+BASE = 'https://hz-funcoes.zapdata.co/rest/v1/'
+UID = '53621b1e-1b45-40ff-9cdf-67eb0a10634e'
+RATE = 5.7
+MXNRATE = 0.285425
+BASE_MXN = 100
+OFFER_START = '2026-11-15'
+SPY = {'120251684725370507','120251685732430507','120251685733270507','120251685733710507','120251630151820507','120251607645030507','120251477026830507','120251110717560507','120251110687080507','120251040333760507'}
+OPT = {
+ '120251040333760507':'LINK_CLICKS',
+ '120251110717560507':'OFFSITE_CONVERSIONS','120251110687080507':'OFFSITE_CONVERSIONS',
+ '120251477026830507':'OFFSITE_CONVERSIONS','120251607645030507':'OFFSITE_CONVERSIONS','120251630151820507':'OFFSITE_CONVERSIONS',
+ '120251684725370507':'CONVERSATIONS','120251685732430507':'CONVERSATIONS','120251685733270507':'CONVERSATIONS','120251685733710507':'CONVERSATIONS',
+}
+EXTRA_ADS = {
+ '120251685732850507':('Df7nxGbHuXT','120251685732430507','https://www.instagram.com/p/Df7nxGbHuXT/'),
+ '120251685733660507':('Df7nwmaHjsG','120251685733270507','https://www.instagram.com/p/Df7nwmaHjsG/'),
+ '120251685734070507':('Df7nxponTgu','120251685733710507','https://www.instagram.com/p/Df7nxponTgu/'),
+ '120251684776030507':('ad7','120251684725370507',''),
+ '120251684776020507':('ad6','120251684725370507',''),
+ '120251684776040507':('ad8','120251684725370507',''),
+ '120251684725390507':('ad5','120251684725370507','https://www.instagram.com/p/Df7nxXGHtTa/'),
+ '120251684725410507':('ad1','120251684725370507','https://www.instagram.com/p/Df7nxGbHuXT/'),
+ '120251684725430507':('ad3','120251684725370507','https://www.instagram.com/p/Df7nxponTgu/'),
+ '120251684725420507':('ad2','120251684725370507',''),
+ '120251684725380507':('ad4 gastante','120251684725370507',''),
+ '120251684776050507':('ad9','120251684725370507','https://www.instagram.com/p/Df7nxXGHtTa/'),
+}
+def log(msg):
+    print(datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S'), msg, flush=True)
+
+def load_secrets():
+    return json.load(open(SECRETS))
+
+def save_secrets(s):
+    os.makedirs(os.path.dirname(SECRETS), exist_ok=True)
+    tmp = SECRETS + '.tmp'
+    with open(tmp, 'w') as f: json.dump(s, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SECRETS)
+
+def refresh_if_needed(s):
+    a = s['zapdata_auth']
+    if time.time() >= float(a.get('expires_at', 0)) - 120:
+        body = json.dumps({'refresh_token': a['refresh_token']}).encode()
+        req = urllib.request.Request('https://hz-funcoes.zapdata.co/auth/v1/token?grant_type=refresh_token', data=body, headers={'apikey': ANON, 'Content-Type': 'application/json'})
+        n = json.loads(urllib.request.urlopen(req, timeout=20).read())
+        a.update(n)
+        s['zapdata_auth'] = a
+        save_secrets(s)
+        log('ZapData token renovado')
+    return s['zapdata_auth']['access_token']
+
+def api(path, tok, method='GET', body=None):
+    headers = {'apikey': ANON, 'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    return json.loads(urllib.request.urlopen(req, timeout=40).read())
+
+def brt_today():
+    return (datetime.now(timezone.utc) - timedelta(hours=3)).date()
+
+def main():
+    os.chdir(REPO)
+    s = load_secrets()
+    tok = refresh_if_needed(s)
+    contacts = api(f'inbox_contacts?user_id=eq.{UID}&select=id,created_at,phone,name,ad_source_id,tags&order=created_at.desc&limit=1000', tok)
+    summary = api('rpc/dashboard_sales_summary', tok, 'POST', {
+        'p_user_id': UID,
+        'p_start': '2026-11-15T03:00:00.000Z',
+        'p_end': '2026-12-31T02:59:59.000-03:00',
+        'p_prev_start': '2026-11-01T03:00:00.000Z',
+        'p_instance_ids': None, 'p_product_ids': None,
+        'p_rates': {'BRL': 1, 'USD': RATE, 'MXN': MXNRATE},
+        'p_history_limit': 500, 'p_history_offset': 0,
+    })
+    camp_rows = api(f'ads_campaigns?user_id=eq.{UID}&select=campaign_id,name,status,objective,daily_budget,last_synced_at&limit=200', tok)
+    # full campaign rows for new campaigns may be paginated? limit 200 covers 102
+    hist = json.load(open(HIST))
+    offer = hist['offer']
+    campaigns = hist['campaigns']
+    ads = hist['ads']
+    days = hist['days']
+    # campaign metadata current
+    for c in camp_rows:
+        cid = c.get('campaign_id')
+        if cid not in SPY: continue
+        meta = campaigns.get(cid, {'id': cid})
+        meta.update({'id': cid, 'name': c.get('name') or meta.get('name') or cid, 'status': c.get('status') or meta.get('status'), 'objective': c.get('objective') or 'OUTCOME_SALES'})
+        if c.get('daily_budget') is not None:
+            meta['daily_budget_usd'] = round(float(c['daily_budget'])/100.0, 2)
+        meta['optimization_goal'] = OPT.get(cid, meta.get('optimization_goal') or ('CONVERSATIONS' if 'CONVERSAS' in (meta.get('name') or '').upper() else 'OFFSITE_CONVERSIONS'))
+        campaigns[cid] = meta
+    # ensure ads metadata for new ads
+    for aid,(n,c,p) in EXTRA_ADS.items():
+        ads[aid] = ads.get(aid, {'id': aid, 'name': n, 'campaign_id': c, 'post_url': p})
+    # ensure days up to today
+    today = brt_today()
+    start = date.fromisoformat(OFFER_START)
+    if today < start: today = start
+    d = start
+    while d <= today:
+        days.setdefault(d.isoformat(), {'date': d.isoformat(), 'campaigns': {}, 'ads': {}, 'sales': []})
+        d += timedelta(days=1)
+    # Update Meta daily metrics for yesterday and today from ZapData RPC
+    for dd in [today - timedelta(days=1), today]:
+        ds = dd.isoformat()
+        if ds not in days: continue
+        try:
+            rows = api('rpc/ads_campaign_period_totals', tok, 'POST', {'p_user_id': UID, 'p_since': ds, 'p_until': ds, 'p_account_ids': None})
+        except Exception as e:
+            log(f'RPC {ds} erro {e}'); continue
+        by = {}
+        for r in rows or []:
+            if r.get('campaign_id') in SPY:
+                by[r['campaign_id']] = r
+        day = days[ds]
+        for cid in SPY:
+            r = by.get(cid)
+            if r is None: continue
+            c = day['campaigns'].setdefault(cid, {'leads':0,'sales':0,'revenue_brl':0,'sales_upsell':0,'upsell_revenue_brl':0})
+            c['spend_usd'] = round(r.get('spend') or 0, 4)
+            c['spend_brl'] = round((r.get('spend') or 0) * RATE, 4)
+            c['impressions'] = int(r.get('impressions') or 0)
+            c['link_clicks'] = int(r.get('clicks') or 0)
+            c['conversations'] = int(r.get('messaging_conversations_started') or 0)
+    # rebuild summaries and leads & sales on all days
+    for day in days.values():
+        sm = day.setdefault('summary', {})
+        sm.update({'leads_total':0,'sales_total':0,'sales_upsell_total':0,'revenue_brl':0.0,'upsell_revenue_brl':0.0,
+                   'spend_usd':round(sum((c.get('spend_usd') or 0) for c in day['campaigns'].values()),4),
+                   'spend_brl':round(sum((c.get('spend_brl') or 0) for c in day['campaigns'].values()),4),
+                   'impressions':sum(int(c.get('impressions') or 0) for c in day['campaigns'].values()),
+                   'link_clicks':sum(int(c.get('link_clicks') or 0) for c in day['campaigns'].values()),
+                   'conversations':sum(int(c.get('conversations') or 0) for c in day['campaigns'].values())})
+        for c in day['campaigns'].values():
+            c['leads']=0; c['sales']=0; c['revenue_brl']=0; c['sales_upsell']=0; c['upsell_revenue_brl']=0
+        for a in day['ads'].values():
+            a['leads']=0; a['sales']=0; a['revenue_brl']=0; a['sales_upsell']=0
+        day['sales'] = []
+    cby = {c['id']: c for c in contacts}
+    def is_spy(c):
+        aid = c.get('ad_source_id')
+        a = ads.get(aid)
+        if a: return a.get('campaign_id') in SPY
+        return 'lead-x1mx' in (c.get('tags') or [])
+    for c in contacts:
+        b = (datetime.fromisoformat(c['created_at']) - timedelta(hours=3)).date().isoformat()
+        if b not in days or not is_spy(c): continue
+        days[b]['summary']['leads_total'] += 1
+        aid = c.get('ad_source_id')
+        if not aid: continue
+        if aid not in ads:
+            ads[aid] = {'id': aid, 'name': aid[-6:], 'campaign_id': 'unknown', 'post_url': ''}
+        a = ads.get(aid)
+        cid = a.get('campaign_id') if a else None
+        ad = days[b]['ads'].setdefault(aid, {'leads':0,'sales':0,'revenue_brl':0,'sales_upsell':0})
+        ad['leads'] += 1
+        for dkey in [b]:
+            if cid in SPY:
+                cc = days[dkey]['campaigns'].setdefault(cid, {'leads':0,'sales':0,'revenue_brl':0,'sales_upsell':0,'upsell_revenue_brl':0})
+                cc['leads'] += 1
+    for s in summary.get('history', []):
+        c = cby.get(s['contact_id'])
+        if not c or not is_spy(c): continue
+        b = datetime.fromisoformat(s['at']) - timedelta(hours=3)
+        dkey = b.date().isoformat()
+        if dkey not in days: continue
+        aid = c.get('ad_source_id'); a = ads.get(aid)
+        cid = a.get('campaign_id') if a and a.get('campaign_id') in SPY else None
+        amt = s.get('amount') or 0
+        val = s.get('value') if s.get('value') is not None else amt * MXNRATE
+        base = min(amt, BASE_MXN) * MXNRATE
+        up = max(amt - BASE_MXN, 0) * MXNRATE
+        ev = {'at': s['at'], 'time': b.strftime('%H:%M'), 'name': c.get('name') or '', 'phone': str(c.get('phone') or ''), 'campaign_id': cid, 'ad_id': aid if a else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': c.get('tags') or []}
+        days[dkey]['sales'].append(ev)
+        sm = days[dkey]['summary']
+        sm['sales_total'] += 1; sm['sales_upsell_total'] += (1 if amt > BASE_MXN else 0)
+        sm['revenue_brl'] = round(sm.get('revenue_brl',0)+val,4); sm['upsell_revenue_brl'] = round(sm.get('upsell_revenue_brl',0)+up,4)
+        if aid:
+            ad = days[dkey]['ads'].setdefault(aid, {'leads':0,'sales':0,'revenue_brl':0,'sales_upsell':0})
+            ad['sales'] += 1; ad['revenue_brl'] = round(ad.get('revenue_brl',0)+val,4); ad['sales_upsell'] = ad.get('sales_upsell',0)+(1 if amt > BASE_MXN else 0)
+        if cid:
+            cc = days[dkey]['campaigns'].setdefault(cid, {'leads':0,'sales':0,'revenue_brl':0,'sales_upsell':0,'upsell_revenue_brl':0})
+            cc['sales'] += 1; cc['revenue_brl'] = round(cc.get('revenue_brl',0)+val,4); cc['sales_upsell'] = cc.get('sales_upsell',0)+(1 if amt > BASE_MXN else 0); cc['upsell_revenue_brl'] = round(cc.get('upsell_revenue_brl',0)+up,4)
+    # round & sort
+    for day in days.values():
+        for c in day['campaigns'].values():
+            for k in ['spend_usd','spend_brl','revenue_brl','sales_upsell','upsell_revenue_brl']:
+                if k in c: c[k] = round(c.get(k,0) or 0, 4)
+        for a in day['ads'].values():
+            for k in ['spend_usd','spend_brl','revenue_brl']:
+                if k in a: a[k] = round(a.get(k,0) or 0, 4)
+        day['sales'].sort(key=lambda x: x['at'])
+        sm = day['summary']; sm['base_revenue_brl'] = round(sm.get('revenue_brl',0) - sm.get('upsell_revenue_brl',0),4)
+        sm['revenue_brl'] = round(sm.get('revenue_brl',0),4); sm['upsell_revenue_brl'] = round(sm.get('upsell_revenue_brl',0),4)
+    hist = {'updated_at': datetime.now(timezone.utc).isoformat().replace('+00:00','Z'), 'offer': offer, 'campaigns': campaigns, 'ads': ads, 'days': days}
+    old = open(HIST).read() if os.path.exists(HIST) else ''
+    new = json.dumps(hist, ensure_ascii=False, separators=(',',':'))
+    # avoid updated_at-only diff? still update every run maybe useful heartbeat; but avoid git commit if only updated_at changed and no data diff? keep updated_at commit every run okay; maybe throttles. We'll check diffs by comparing data excluding updated_at? simpler commit if changed.
+    # Use compact sorted keys for stable diff
+    new_pretty = json.dumps(hist, ensure_ascii=False, separators=(',',':'))
+    if new_pretty != old:
+        with open(HIST + '.tmp','w') as f: f.write(new_pretty)
+        os.replace(HIST + '.tmp', HIST)
+        subprocess.run(['git','add','data/history.json'], check=True)
+        r = subprocess.run(['git','diff','--cached','--quiet'])
+        if r.returncode != 0:
+            subprocess.run(['git','-c','user.name=painel-x1','-c','user.email=painel@users.noreply.github.com','commit','-m',f'data {today.isoformat()}'], check=True)
+            subprocess.run(['git','push','origin','main'], check=True)
+            log(f'publicado {today.isoformat()}')
+        else:
+            log('sem mudança')
+    else:
+        log('sem mudança')
+    log(f'ok days={len(days)} sales={sum(len(x["sales"]) for x in days.values())}')
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as e:
+        log('ERRO '+repr(e))
+        sys.exit(1)

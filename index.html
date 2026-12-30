@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>X1 · Spy WPP MX — Painel da Oferta</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">X1</div>
+    <div>
+      <div class="brand-title">Spy WPP MX <span class="dot">·</span> <span class="muted">painel da oferta</span></div>
+      <div class="brand-sub" id="accountLine">CA MAIA · Lyncas Tecnologia</div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span class="sync" id="syncStamp">carregando…</span>
+    <button class="btn ghost" id="refreshBtn" type="button">↻ Atualizar</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <div class="hero-left">
+      <div class="eyebrow">X1 · tráfego direto no WhatsApp · México</div>
+      <h1>Spy WPP MX</h1>
+      <p id="offerDesc">Anúncio → WhatsApp → lead manda o número → sistema devolve a prova → cobrança em MXN.</p>
+      <div class="chips" id="offerChips"></div>
+    </div>
+    <div class="hero-right">
+      <div class="now-label">Última atualização</div>
+      <div class="now-time" id="lastUpdate">—</div>
+      <div class="now-sub" id="todayHint">—</div>
+    </div>
+  </section>
+
+  <section class="controls panel">
+    <div class="control-group periods" id="periodBtns">
+      <button data-period="today" class="seg active" type="button">Hoje</button>
+      <button data-period="yesterday" class="seg" type="button">Ontem</button>
+      <button data-period="7d" class="seg" type="button">7 dias</button>
+      <button data-period="30d" class="seg" type="button">30 dias</button>
+      <button data-period="all" class="seg" type="button">Tudo</button>
+      <button data-period="custom" class="seg" type="button">Personalizado</button>
+    </div>
+    <div class="control-group dates" id="customDates">
+      <label>De <input type="date" id="dateFrom"></label>
+      <label>Até <input type="date" id="dateTo"></label>
+    </div>
+    <div class="control-group upsell">
+      <span class="ctrl-label">Upsell</span>
+      <div class="segmented" id="upsellToggle">
+        <button data-up="1" class="seg active" type="button">Com upsell</button>
+        <button data-up="0" class="seg" type="button">Sem upsell</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Funil do período</h2><span class="hint" id="funnelHint"></span></div>
+    <div class="funnel" id="funnel"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Campanhas</h2><span class="hint">ordenadas por gasto no período</span></div>
+    <div id="campaigns" class="campaigns"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h2>Investimento × Faturamento por dia</h2><span class="hint">R$</span></div>
+      <div id="chartMoney" class="chart"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Leads, conversas e vendas</h2><span class="hint">por dia</span></div>
+      <div id="chartFlow" class="chart"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Desempenho por dia</h2><span class="hint">clique em uma linha pra ver no dia</span></div>
+    <div class="table-wrap"><table id="daysTable"></table></div>
+  </section>
+
+  <section class="grid2">
+    <div class="panel">
+      <div class="panel-head"><h2>Criativos</h2><span class="hint">vendas atribuídas pelo ad_source_id</span></div>
+      <div class="table-wrap"><table id="creativesTable"></table></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Vendas do período</h2><span class="hint" id="salesHint"></span></div>
+      <div id="salesList" class="sales-list"></div>
+    </div>
+  </section>
+
+  <footer class="foot" id="foot"></footer>
+</main>
+<script src="app.js?v=1"></script>
+</body>
+</html>
