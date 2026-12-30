@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sync diário do dashboard X1 Spy WPP MX (ZapData -> GitHub Pages)."""
-import json, os, sys, time, subprocess, urllib.request, urllib.error
+import json, os, sys, time, subprocess, urllib.request, urllib.error, hashlib, shutil, sqlite3
 from datetime import datetime, timedelta, timezone, date
 
 REPO = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,44 @@ def api(path, tok, method='GET', body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
     return json.loads(urllib.request.urlopen(req, timeout=40).read())
+
+
+def nala_cookie(s, force=False):
+    if not force and s.get('nalapay_cookie'):
+        return s['nalapay_cookie']
+    db = os.path.expanduser('~/Library/Application Support/Google/Chrome/Default/Cookies')
+    tmp = '/tmp/nalapay_ck.db'
+    shutil.copy(db, tmp)
+    con = sqlite3.connect(tmp)
+    row = con.execute("select host_key, encrypted_value from cookies where host_key='app.nalapay.com.br' and name='session'").fetchone()
+    con.close()
+    if not row: raise RuntimeError('cookie NalaPay não encontrado no Chrome')
+    host, enc = row[0], bytes(row[1])
+    ct = enc[3:] if enc[:3] in (b'v10', b'v11') else enc
+    pw = subprocess.check_output(['security','find-generic-password','-s','Chrome Safe Storage','-w']).decode().strip()
+    key = hashlib.pbkdf2_hmac('sha1', pw.encode(), b'saltysalt', 1003, 16)
+    proc = subprocess.run(['openssl','enc','-d','-aes-128-cbc','-K',key.hex(),'-iv',(b' '*16).hex(),'-nopad'], input=ct, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    val = proc.stdout
+    if len(val) > 32 and val[:32] == hashlib.sha256(host.encode()).digest(): val = val[32:]
+    pad = val[-1] if val else 0
+    if 1 <= pad <= 16: val = val[:-pad]
+    s['nalapay_cookie'] = val.decode()
+    save_secrets(s)
+    return s['nalapay_cookie']
+
+def fetch_nalapay(s, today):
+    url = 'https://api.nalapay.com.br/dashboard/transactions?page=1&limit=200&date_period=custom&start_date=' + OFFER_START + '&end_date=' + today.isoformat() + '&currency=MXN&status=APPROVED&type=all'
+    for attempt in range(2):
+        cookie = nala_cookie(s, force=(attempt == 1))
+        try:
+            req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + cookie, 'Accept': 'application/json', 'User-Agent': 'Mozilla/5.0'})
+            data = json.loads(urllib.request.urlopen(req, timeout=25).read()).get('data', [])
+            return [x for x in data if x.get('description') == 'Activación acceso X1 MX' and x.get('status') == 'APPROVED' and x.get('type') == 'PAYMENT' and x.get('currency') == 'MXN']
+        except urllib.error.HTTPError as e:
+            if e.code in (401,403) and attempt == 0:
+                s.pop('nalapay_cookie', None); continue
+            raise
+    return []
 
 def brt_today():
     return (datetime.now(timezone.utc) - timedelta(hours=3)).date()
@@ -168,23 +206,61 @@ def main():
             if cid in SPY:
                 cc = days[dkey]['campaigns'].setdefault(cid, {'leads':0,'sales':0,'revenue_brl':0,'sales_upsell':0,'upsell_revenue_brl':0})
                 cc['leads'] += 1
-    for s in summary.get('history', []):
-        c = cby.get(s['contact_id'])
+    # ZapData sales (spy only) for matching contacts/attribution
+    zap_sales = []
+    for zs in summary.get('history', []):
+        c = cby.get(zs['contact_id'])
         if not c or not is_spy(c): continue
-        b = datetime.fromisoformat(s['at']) - timedelta(hours=3)
-        dkey = b.date().isoformat()
+        zap_sales.append({'s': zs, 'c': c, 'ts': datetime.fromisoformat(zs['at'])})
+    nala = []
+    try:
+        nala = fetch_nalapay(s, today)
+        log(f'NalaPay {len(nala)} transações X1 aprovadas')
+    except Exception as e:
+        log('NalaPay indisponível: ' + repr(e))
+    used = set()
+    final_sales = []
+    if nala:
+        for tx in sorted(nala, key=lambda x: x.get('paidAt') or x.get('createdAt') or ''):
+            tstr = tx.get('paidAt') or tx.get('createdAt')
+            t_utc = datetime.fromisoformat(tstr.replace('Z','+00:00'))
+            amt = (tx.get('amount') or 0) / 100.0
+            best = None; bestdiff = 1e9
+            for i, z in enumerate(zap_sales):
+                if i in used: continue
+                zamt = z['s'].get('amount') or 0
+                diff = abs((z['ts'] - t_utc).total_seconds())
+                if abs(zamt - amt) < 0.01 and diff <= 1200 and diff < bestdiff:
+                    best = i; bestdiff = diff
+            c = None; aid = None; cid = None; source = 'nalapay'
+            if best is not None:
+                used.add(best); z = zap_sales[best]; c = z['c']; source = 'nalapay+zapdata'
+                aid = c.get('ad_source_id'); a = ads.get(aid) if aid else None
+                cid = a.get('campaign_id') if a and a.get('campaign_id') in SPY else None
+            val = amt * MXNRATE; base = min(amt, BASE_MXN) * MXNRATE; up = max(amt - BASE_MXN, 0) * MXNRATE
+            final_sales.append({'at': t_utc.isoformat(), 'time': (t_utc - timedelta(hours=3)).strftime('%H:%M'), 'name': (c.get('name') if c else '') or 'Cliente NalaPay', 'phone': str((c.get('phone') if c else '') or ''), 'campaign_id': cid, 'ad_id': aid if cid else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': (c.get('tags') if c else ['NalaPay SPEI']), 'source': source})
+        # any ZapData sale not present in NalaPay (fallback)
+        for i, z in enumerate(zap_sales):
+            if i in used: continue
+            zs = z['s']; c = z['c']; t_utc = z['ts']; amt = zs.get('amount') or 0
+            aid = c.get('ad_source_id'); a = ads.get(aid) if aid else None; cid = a.get('campaign_id') if a and a.get('campaign_id') in SPY else None
+            val = amt * MXNRATE; base = min(amt, BASE_MXN) * MXNRATE; up = max(amt - BASE_MXN, 0) * MXNRATE
+            final_sales.append({'at': t_utc.isoformat(), 'time': (t_utc - timedelta(hours=3)).strftime('%H:%M'), 'name': c.get('name') or '', 'phone': str(c.get('phone') or ''), 'campaign_id': cid, 'ad_id': aid if cid else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': c.get('tags') or [], 'source': 'zapdata'})
+    else:
+        for z in zap_sales:
+            zs = z['s']; c = z['c']; t_utc = z['ts']; amt = zs.get('amount') or 0
+            aid = c.get('ad_source_id'); a = ads.get(aid) if aid else None; cid = a.get('campaign_id') if a and a.get('campaign_id') in SPY else None
+            val = amt * MXNRATE; base = min(amt, BASE_MXN) * MXNRATE; up = max(amt - BASE_MXN, 0) * MXNRATE
+            final_sales.append({'at': t_utc.isoformat(), 'time': (t_utc - timedelta(hours=3)).strftime('%H:%M'), 'name': c.get('name') or '', 'phone': str(c.get('phone') or ''), 'campaign_id': cid, 'ad_id': aid if cid else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': c.get('tags') or [], 'source': 'zapdata'})
+    for ev in final_sales:
+        dkey = (datetime.fromisoformat(ev['at']) - timedelta(hours=3)).date().isoformat()
         if dkey not in days: continue
-        aid = c.get('ad_source_id'); a = ads.get(aid)
-        cid = a.get('campaign_id') if a and a.get('campaign_id') in SPY else None
-        amt = s.get('amount') or 0
-        val = s.get('value') if s.get('value') is not None else amt * MXNRATE
-        base = min(amt, BASE_MXN) * MXNRATE
-        up = max(amt - BASE_MXN, 0) * MXNRATE
-        ev = {'at': s['at'], 'time': b.strftime('%H:%M'), 'name': c.get('name') or '', 'phone': str(c.get('phone') or ''), 'campaign_id': cid, 'ad_id': aid if a else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': c.get('tags') or []}
         days[dkey]['sales'].append(ev)
+        amt = ev['amount_mxn']; val = ev['value_brl']; up = ev['upsell_brl']
         sm = days[dkey]['summary']
         sm['sales_total'] += 1; sm['sales_upsell_total'] += (1 if amt > BASE_MXN else 0)
         sm['revenue_brl'] = round(sm.get('revenue_brl',0)+val,4); sm['upsell_revenue_brl'] = round(sm.get('upsell_revenue_brl',0)+up,4)
+        aid = ev.get('ad_id'); cid = ev.get('campaign_id')
         if aid:
             ad = days[dkey]['ads'].setdefault(aid, {'leads':0,'sales':0,'revenue_brl':0,'sales_upsell':0})
             ad['sales'] += 1; ad['revenue_brl'] = round(ad.get('revenue_brl',0)+val,4); ad['sales_upsell'] = ad.get('sales_upsell',0)+(1 if amt > BASE_MXN else 0)
