@@ -252,6 +252,8 @@ def main():
             aid = c.get('ad_source_id'); a = ads.get(aid) if aid else None; cid = a.get('campaign_id') if a and a.get('campaign_id') in SPY else None
             val = amt * MXNRATE; base = min(amt, BASE_MXN) * MXNRATE; up = max(amt - BASE_MXN, 0) * MXNRATE
             final_sales.append({'at': t_utc.isoformat(), 'time': (t_utc - timedelta(hours=3)).strftime('%H:%M'), 'name': c.get('name') or '', 'phone': str(c.get('phone') or ''), 'campaign_id': cid, 'ad_id': aid if cid else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': c.get('tags') or [], 'source': 'zapdata'})
+    if nala:
+        final_sales = [x for x in final_sales if x.get('source') != 'zapdata']
     for ev in final_sales:
         dkey = (datetime.fromisoformat(ev['at']) - timedelta(hours=3)).date().isoformat()
         if dkey not in days: continue
