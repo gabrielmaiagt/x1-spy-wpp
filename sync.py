@@ -166,7 +166,7 @@ def main():
         summary = api('rpc/dashboard_sales_summary', tok, 'POST', {
             'p_user_id': UID,
             'p_start': '2026-11-15T03:00:00.000Z',
-            'p_end': '2026-12-31T02:59:59.000-03:00',
+            'p_end': f'{brt_today().isoformat()}T23:59:59.000-03:00',
             'p_prev_start': '2026-11-01T03:00:00.000Z',
             'p_instance_ids': None, 'p_product_ids': None,
             'p_rates': {'BRL': 1, 'USD': RATE, 'MXN': MXNRATE},
@@ -226,6 +226,7 @@ def main():
             c['link_clicks'] = int(r.get('clicks') or 0)
             c['conversations'] = int(r.get('messaging_conversations_started') or 0)
     old_sales_flat = [ev for day in days.values() for ev in day.get('sales', [])] if not zap_ok else []
+    prev_sales_flat = [ev for day in days.values() for ev in day.get('sales', [])]
     # rebuild summaries and leads & sales on all days
     for day in days.values():
         sm = day.setdefault('summary', {})
@@ -320,6 +321,25 @@ def main():
             final_sales.append({'at': t_utc.isoformat(), 'time': (t_utc - timedelta(hours=3)).strftime('%H:%M'), 'name': c.get('name') or '', 'phone': str(c.get('phone') or ''), 'campaign_id': cid, 'ad_id': aid if cid else None, 'amount_mxn': amt, 'value_brl': round(val,4), 'base_brl': round(base,4), 'upsell_brl': round(up,4), 'has_upsell': amt > BASE_MXN, 'tags': c.get('tags') or [], 'source': 'zapdata'})
     if nala:
         final_sales = [x for x in final_sales if x.get('source') != 'zapdata']
+    elif zap_ok and prev_sales_flat:
+        # NalaPay fora do ar: preserva o histórico dela e reatribui o que casar com o ZapData
+        matched = set(); merged = []
+        for prev in prev_sales_flat:
+            pt = datetime.fromisoformat(prev['at'].replace('Z','+00:00'))
+            pamt = prev.get('amount_mxn') or 0
+            best = None; bestdiff = 1e9
+            for j, z in enumerate(final_sales):
+                if j in matched: continue
+                diff = abs((datetime.fromisoformat(z['at']) - pt).total_seconds())
+                if abs((z.get('amount_mxn') or 0) - pamt) < 0.01 and diff <= 1200 and diff < bestdiff:
+                    best = j; bestdiff = diff
+            if best is not None:
+                matched.add(best); z = dict(final_sales[best])
+                z['at'] = prev['at']; z['time'] = (pt - timedelta(hours=3)).strftime('%H:%M'); z['source'] = 'nalapay+zapdata'
+                merged.append(z)
+            else:
+                merged.append(prev)
+        final_sales = merged
     for ev in final_sales:
         dkey = (datetime.fromisoformat(ev['at']) - timedelta(hours=3)).date().isoformat()
         if dkey not in days: continue
